@@ -685,14 +685,61 @@ class TestTravelAndPartyMode:
         assert mock_coordinator.motion == "closing"
 
     @pytest.mark.asyncio
-    async def test_party_mode_off_stays_on_when_relay_is_busy(self, mock_coordinator):
-        _exclusive_listener(mock_coordinator)
+    async def test_party_mode_off_restarts_a_busy_relay_then_closes(self, mock_coordinator):
+        """CLOSE during a hold is ERR_RELAY_BUSY. RESTART drops the relay."""
+        listener = _exclusive_listener(mock_coordinator)
+        listener.connected = True
         mock_coordinator._travel_time = 60
         mock_coordinator._hold_active = True
         mock_coordinator.api.async_send_command = AsyncMock(
-            return_value={"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}}
+            side_effect=[
+                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
+                {"response": {"success": True, "type": "RESTART", "relayTriggered": False}},
+                {"response": {"success": True, "relayTriggered": True, "state": "open"}},
+            ]
         )
         await mock_coordinator.async_disable_party_mode()
+        assert mock_coordinator.api.async_send_command.await_args_list == [
+            call("CLOSE", 1),
+            call("RESTART", 1),
+            call("CLOSE", 1),
+        ]
+        assert mock_coordinator.hold_active is False
+        assert mock_coordinator.motion == "closing"
+
+    @pytest.mark.asyncio
+    async def test_party_mode_off_stays_on_when_restart_is_refused(self, mock_coordinator):
+        listener = _exclusive_listener(mock_coordinator)
+        listener.connected = False
+        mock_coordinator._RESTART_WAIT_SECONDS = 0
+        mock_coordinator._travel_time = 60
+        mock_coordinator._hold_active = True
+        mock_coordinator.api.async_send_command = AsyncMock(
+            side_effect=[
+                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
+                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
+            ]
+        )
+        await mock_coordinator.async_disable_party_mode()
+        assert mock_coordinator.api.async_send_command.await_count == 2
+        assert mock_coordinator.hold_active is True
+        assert mock_coordinator.motion is None
+
+    @pytest.mark.asyncio
+    async def test_party_mode_off_stays_on_when_device_does_not_return(self, mock_coordinator):
+        listener = _exclusive_listener(mock_coordinator)
+        listener.connected = False
+        mock_coordinator._RESTART_WAIT_SECONDS = 0
+        mock_coordinator._travel_time = 60
+        mock_coordinator._hold_active = True
+        mock_coordinator.api.async_send_command = AsyncMock(
+            side_effect=[
+                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
+                None,
+            ]
+        )
+        await mock_coordinator.async_disable_party_mode()
+        assert mock_coordinator.api.async_send_command.await_count == 2
         assert mock_coordinator.hold_active is True
         assert mock_coordinator.motion is None
 

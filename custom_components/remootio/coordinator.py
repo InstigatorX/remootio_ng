@@ -581,7 +581,6 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         with a duration holds the output instead of pulsing it, which is
         the latch that overrides auto-close. ERR_RELAY_BUSY means a hold
         is already running, often from the phone, with an unknown end.
-        There is no frame that releases the latch and leaves the gate open.
         """
         was_closed = self._previous_states.get(1) == "closed"
         if was_closed:
@@ -636,29 +635,69 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
             return "held"
         return result
 
+    # How long to wait for the device to accept connections after RESTART.
+    # The reboot drops the held relay; the listener then has to authenticate
+    # again before CLOSE can run.
+    _RESTART_WAIT_SECONDS = 45
+    _RESTART_POLL_SECONDS = 1
+
     async def async_disable_party_mode(self) -> None:
         """End party mode by closing the gate.
 
         A CLOSE the device accepts ends the hold, so the switch turns off
-        while the gate is still moving. ERR_RELAY_BUSY means the hold is
-        still on; the switch stays on and the closing animation is cleared.
-        A missing response leaves the hold on. This does not go through
-        async_close, which refuses commands during a hold.
+        while the gate is still moving. While the output is held, CLOSE
+        comes back ERR_RELAY_BUSY and does not release it. RESTART is the
+        action that is not a relay trigger, so it still runs, the device
+        reboots, and the relay drops. CLOSE is sent again once the device
+        is back. A missing response or a second busy answer leaves the
+        hold on. This does not go through async_close, which refuses
+        commands during a hold.
         """
         self._begin_motion("closing")
         try:
-            result = await self._async_send_exclusive("CLOSE", 1)
+            result = await self._close_releasing_hold()
         except Exception:
             self._clear_motion()
             self.async_update_listeners()
             raise
         response = _response_dict(result)
-        if _error_code(result) == "ERR_RELAY_BUSY" or response.get("success") is False:
+        if _error_code(result) == "ERR_RELAY_BUSY" or response.get("success") is not True:
             self._clear_motion()
             self.async_update_listeners()
             return
-        if response.get("success") is True:
-            self._clear_hold()
+        self._clear_hold()
+
+    async def _close_releasing_hold(self) -> dict | None:
+        """CLOSE, or restart the device first when the output is held."""
+        result = await self._async_send_exclusive("CLOSE", 1)
+        if _error_code(result) != "ERR_RELAY_BUSY":
+            return result
+        _LOGGER.info(
+            "Party mode hold rejected CLOSE; restarting the device so the output drops"
+        )
+        restart = await self._async_send_exclusive("RESTART", 1)
+        if _response_dict(restart).get("success") is False:
+            return result
+        if not await self._wait_for_listener():
+            _LOGGER.warning(
+                "Remootio did not come back after restart; the hold is still on"
+            )
+            return result
+        return await self._async_send_exclusive("CLOSE", 1)
+
+    async def _wait_for_listener(self) -> bool:
+        """Return True once the event listener has authenticated again."""
+        listener = self._listener
+        if listener is None:
+            return False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._RESTART_WAIT_SECONDS
+        while True:
+            if getattr(listener, "connected", False):
+                return True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(self._RESTART_POLL_SECONDS)
 
 
 def _response_dict(result: dict | None) -> dict:

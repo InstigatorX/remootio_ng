@@ -68,6 +68,6 @@ class RemootioPartyModeSwitch(CoordinatorEntity[RemootioCoordinator], SwitchEnti
         await self.coordinator.async_enable_party_mode()
 
     async def async_turn_off(self, **kwargs) -> None:
-        """Close the gate, which ends the hold."""
+        """Close the gate. A hold still running is dropped by restarting the device."""
         _LOGGER.debug("Party mode turned off")
         await self.coordinator.async_disable_party_mode()

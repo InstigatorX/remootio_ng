@@ -57,7 +57,7 @@
         },
         "data_description": {
           "travel_time": "5 to 180 seconds. The device does not report opening or closing.",
-          "party_duration": "1 to 1440 minutes. Turning Party mode off closes the gate."
+          "party_duration": "1 to 1440 minutes. Turning Party mode off closes the gate. If the output is still held, the device restarts so that hold can end, then the gate closes."
         }
       }
     }
