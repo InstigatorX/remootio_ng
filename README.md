@@ -4,6 +4,10 @@
 
 Complete Home Assistant integration for Remootio garage door controllers with UI-based configuration, device registry support, real-time push updates, and advanced monitoring capabilities.
 
+### 2.9.1
+
+Party mode holds the output when the gate is already open, so the auto-close countdown stops. A closed gate is still opened and held.
+
 ### 2.9.0
 
 The cover shows opening and closing for a travel time set under Configure (default 25 seconds). Party mode is a separate switch that holds the gate open, up to 24 hours, until it is turned off.

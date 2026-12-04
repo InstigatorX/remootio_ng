@@ -573,40 +573,68 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         self._finish_move(result)
 
     async def async_enable_party_mode(self) -> None:
-        """Hold the output with OPEN duration so the gate stays open.
+        """Hold the output so the opener's auto-close timer stops.
 
-        OPEN only triggers the relay when the gate is closed. A success
-        with relayTriggered false did not start a hold. ERR_RELAY_BUSY
-        means a hold is already running, often from the phone, with an
-        unknown end. There is no frame that releases the latch and leaves
-        the gate open.
+        OPEN with a duration only energizes the output when the gate is
+        closed. Turning party mode on while the gate is already open used
+        to do nothing, and the auto-close countdown kept running. TRIGGER
+        with a duration holds the output instead of pulsing it, which is
+        the latch that overrides auto-close. ERR_RELAY_BUSY means a hold
+        is already running, often from the phone, with an unknown end.
+        There is no frame that releases the latch and leaves the gate open.
         """
         was_closed = self._previous_states.get(1) == "closed"
         if was_closed:
             self._begin_motion("opening")
+        # Hold from a closed gate with OPEN so the gate actually starts
+        # moving. If that does not energize the output, or the gate is
+        # already open, latch with TRIGGER.
+        command = "OPEN" if was_closed else "TRIGGER"
         try:
-            result = await self._async_send_exclusive(
-                "OPEN", 1, duration=self._party_duration_minutes
-            )
+            result = await self._hold_output(command)
         except Exception:
             if was_closed:
                 self._clear_motion()
                 self.async_update_listeners()
             raise
-        response = _response_dict(result)
-        if _error_code(result) == "ERR_RELAY_BUSY":
-            self._set_hold_unknown()
+        if result == "held" or result == "busy":
             return
-        if response.get("success") is True and response.get("relayTriggered") is True:
-            self._arm_hold(self._party_duration_minutes)
-            return
+        response = _response_dict(result) if isinstance(result, dict) else {}
+        if (
+            command == "OPEN"
+            and response.get("success") is True
+            and response.get("relayTriggered") is False
+        ):
+            try:
+                result = await self._hold_output("TRIGGER")
+            except Exception:
+                self._clear_motion()
+                self.async_update_listeners()
+                raise
+            if result == "held" or result == "busy":
+                return
+            response = _response_dict(result) if isinstance(result, dict) else {}
         if response.get("success") is True and response.get("relayTriggered") is False:
             _LOGGER.info(
-                "Party mode did not trigger the relay; the gate was already open"
+                "Party mode did not hold the output; the auto-close timer was left running"
             )
         if was_closed and response.get("success") is False:
             self._clear_motion()
         self.async_update_listeners()
+
+    async def _hold_output(self, command: str) -> dict | None | str:
+        """Send command with the party-mode duration. Return held, busy, or the raw result."""
+        result = await self._async_send_exclusive(
+            command, 1, duration=self._party_duration_minutes
+        )
+        if _error_code(result) == "ERR_RELAY_BUSY":
+            self._set_hold_unknown()
+            return "busy"
+        response = _response_dict(result)
+        if response.get("success") is True and response.get("relayTriggered") is True:
+            self._arm_hold(self._party_duration_minutes)
+            return "held"
+        return result
 
     async def async_disable_party_mode(self) -> None:
         """End party mode by closing the gate.
