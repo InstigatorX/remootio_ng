@@ -14,7 +14,11 @@ from custom_components.remootio.api import (
     InvalidAuth,
     RemootioAPI,
     decrypt_frame,
+    decrypt_verified_frame,
     encrypt_frame,
+    mac_is_valid,
+    normalize_api_key,
+    normalize_device_host,
 )
 from tests.conftest import TEST_AUTH_KEY, TEST_HOST, TEST_SECRET_KEY
 
@@ -47,6 +51,40 @@ class TestEncryptDecrypt:
         """Malformed encrypted data returns None."""
         bad_frame = {"iv": "not-valid-base64!!!", "payload": "also-bad!!!"}
         assert decrypt_frame(bad_frame, TEST_SECRET_KEY) is None
+
+    def test_mac_roundtrip_and_reject_tamper(self):
+        """The MAC covers iv and payload, and a flipped MAC is rejected."""
+        encrypted = encrypt_frame({"action": {"type": "QUERY", "id": 1}}, TEST_SECRET_KEY, TEST_AUTH_KEY)
+        data = {"iv": encrypted["iv"], "payload": encrypted["payload"]}
+        assert mac_is_valid(data, encrypted["mac"], TEST_AUTH_KEY) is True
+        frame = {"type": "ENCRYPTED", "data": data, "mac": encrypted["mac"]}
+        assert decrypt_verified_frame(frame, TEST_SECRET_KEY, TEST_AUTH_KEY) == {
+            "action": {"type": "QUERY", "id": 1}
+        }
+        frame["mac"] = encrypt_frame({"nope": True}, TEST_SECRET_KEY, TEST_AUTH_KEY)["mac"]
+        assert decrypt_verified_frame(frame, TEST_SECRET_KEY, TEST_AUTH_KEY) is None
+
+    def test_pkcs7_padding_must_be_consistent(self):
+        """A ciphertext that decrypts to broken PKCS7 padding is discarded."""
+        from custom_components.remootio.api import _pkcs7_unpad
+
+        assert _pkcs7_unpad(b"hello" + bytes([11]) * 11) == b"hello"
+        assert _pkcs7_unpad(bytes([16]) * 16) == b""
+        assert _pkcs7_unpad(b"hello" + bytes([11]) * 10 + bytes([10])) is None
+        assert _pkcs7_unpad(b"") is None
+        assert _pkcs7_unpad(bytes(16)) is None
+
+    def test_host_and_key_normalization(self):
+        """Hosts cannot smuggle a different WebSocket target. Keys are 64 hex chars."""
+        assert normalize_device_host("  192.168.1.100 ") == "192.168.1.100"
+        assert normalize_device_host("Gate.Local") == "gate.local"
+        assert normalize_device_host("::1") == "[::1]"
+        for bad in ("user@10.0.0.1", "10.0.0.1:8080", "10.0.0.1/query", ""):
+            with pytest.raises(ValueError):
+                normalize_device_host(bad)
+        assert normalize_api_key("  " + "Ab" * 32 + " ") == "Ab" * 32
+        with pytest.raises(ValueError):
+            normalize_api_key("secret")
 
 
 # ── async_send_command ─────────────────────────────────────────────────────
@@ -372,6 +410,58 @@ class TestRemootioEventListener:
             await listener._connect_and_listen()
 
         callback.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_ignores_query_response_with_wrong_id(self):
+        """A response for a different action id does not update the gate."""
+        listener, callback = self._make_listener()
+        frame = json.loads(self._make_query_response_frame("open"))
+        # The handshake QUERY uses id 1. This response authenticates but is
+        # for a different action, so it must not be applied.
+        payload = {"response": {"type": "QUERY", "id": 99, "success": True, "state": "open"}}
+        enc = encrypt_frame(payload, TEST_SECRET_KEY, TEST_AUTH_KEY)
+        frame["data"] = {"iv": enc["iv"], "payload": enc["payload"]}
+        frame["mac"] = enc["mac"]
+        ws_mock = self._make_ws_mock([json.dumps(frame)])
+
+        with patch("custom_components.remootio.api.websockets.connect", return_value=self._make_connect_ctx(ws_mock)):
+            await listener._connect_and_listen()
+
+        callback.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_ignores_event_with_invalid_mac(self):
+        """A StateChange whose MAC does not match is not delivered."""
+        listener, callback = self._make_listener()
+        frame = json.loads(self._make_state_change_frame("open", cnt=1))
+        frame["mac"] = encrypt_frame({"tampered": True}, TEST_SECRET_KEY, TEST_AUTH_KEY)["mac"]
+        ws_mock = self._make_ws_mock([json.dumps(frame)])
+
+        with patch("custom_components.remootio.api.websockets.connect", return_value=self._make_connect_ctx(ws_mock)):
+            await listener._connect_and_listen()
+
+        callback.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_watchdog_closes_when_query_response_is_overdue(self):
+        """A QUERY with no matching response closes the socket and reports it."""
+        listener, _ = self._make_listener()
+        failed = AsyncMock()
+        listener._on_status_failed = failed
+        listener._session_key_hex = TEST_SECRET_KEY
+        listener._pending_query_id = 1
+        listener._query_sent_at = 0.0
+        listener._QUERY_RESPONSE_TIMEOUT = 0
+        listener._PING_INTERVAL = 0
+        listener._ACTIVITY_TIMEOUT = 9999
+        listener._last_activity = asyncio.get_running_loop().time()
+        ws_mock = AsyncMock()
+
+        await listener._keepalive_watchdog(ws_mock)
+
+        ws_mock.close.assert_awaited_once()
+        failed.assert_awaited_once()
+        ws_mock.send.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_connected_flag_lifecycle(self):

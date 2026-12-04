@@ -19,8 +19,8 @@ def _valid_input(**overrides):
     """Return a valid user input dict."""
     data = {
         CONF_HOST: "192.168.1.100",
-        CONF_API_SECRET_KEY: "secret",
-        CONF_API_AUTH_KEY: "auth",
+        CONF_API_SECRET_KEY: "a" * 64,
+        CONF_API_AUTH_KEY: "b" * 64,
     }
     data.update(overrides)
     return data
@@ -37,8 +37,8 @@ class TestValidateInput:
         assert result == {"title": "My Garage"}
         mock_cls.assert_called_once_with(
             host="192.168.1.100",
-            api_secret_key="secret",
-            api_auth_key="auth",
+            api_secret_key="a" * 64,
+            api_auth_key="b" * 64,
         )
 
     @pytest.mark.asyncio
@@ -131,3 +131,27 @@ class TestAsyncStepUser:
         flow.async_set_unique_id.assert_called_with("192.168.1.100")
         call_kwargs = flow.async_create_entry.call_args[1]
         assert call_kwargs["data"][CONF_HOST] == "192.168.1.100"
+
+    @pytest.mark.asyncio
+    async def test_step_user_rejects_host_with_userinfo(self):
+        flow = self._make_flow()
+        with patch(
+            "custom_components.remootio.config_flow.validate_input",
+            return_value={"title": "Test"},
+        ) as validate:
+            await flow.async_step_user(_valid_input(**{CONF_HOST: "user@192.168.1.100"}))
+
+        validate.assert_not_called()
+        assert flow.async_show_form.call_args[1]["errors"]["host"] == "invalid_host"
+
+    @pytest.mark.asyncio
+    async def test_step_user_rejects_short_api_key(self):
+        flow = self._make_flow()
+        with patch(
+            "custom_components.remootio.config_flow.validate_input",
+            return_value={"title": "Test"},
+        ) as validate:
+            await flow.async_step_user(_valid_input(**{CONF_API_SECRET_KEY: "secret"}))
+
+        validate.assert_not_called()
+        assert flow.async_show_form.call_args[1]["errors"]["api_secret_key"] == "invalid_key"

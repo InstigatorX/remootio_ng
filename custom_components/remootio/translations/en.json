@@ -37,6 +37,8 @@
     "error": {
       "cannot_connect": "Unable to connect to device. Check the IP address and ensure the device is online.",
       "invalid_auth": "Invalid API keys. Please verify your API Secret Key and API Auth Key.",
+      "invalid_host": "Enter the device IP address or hostname only, without a port, path, or credentials.",
+      "invalid_key": "API keys must be the 64-character hexadecimal strings from the device app.",
       "unknown": "An unexpected error occurred."
     },
     "abort": {

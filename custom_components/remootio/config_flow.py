@@ -8,8 +8,19 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_NAME
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
-from .api import CannotConnect, InvalidAuth, RemootioAPI
+from .api import (
+    CannotConnect,
+    InvalidAuth,
+    RemootioAPI,
+    normalize_api_key,
+    normalize_device_host,
+)
 from .const import (
     CONF_API_AUTH_KEY,
     CONF_API_SECRET_KEY,
@@ -19,14 +30,33 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+_SECRET_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+)
+
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_HOST): str,
-        vol.Required(CONF_API_SECRET_KEY): str,
-        vol.Required(CONF_API_AUTH_KEY): str,
+        vol.Required(CONF_API_SECRET_KEY): _SECRET_SELECTOR,
+        vol.Required(CONF_API_AUTH_KEY): _SECRET_SELECTOR,
         vol.Optional(CONF_NAME, default=DEFAULT_NAME): str,
     }
 )
+
+
+def _normalize_config_input(user_input: dict[str, Any]) -> dict[str, str]:
+    """Normalize host and API keys in place. Return field errors."""
+    errors: dict[str, str] = {}
+    try:
+        user_input[CONF_HOST] = normalize_device_host(user_input[CONF_HOST])
+    except ValueError:
+        errors["host"] = "invalid_host"
+    for field in (CONF_API_SECRET_KEY, CONF_API_AUTH_KEY):
+        try:
+            user_input[field] = normalize_api_key(user_input[field])
+        except ValueError:
+            errors[field] = "invalid_key"
+    return errors
 
 
 async def validate_input(data: dict[str, Any]) -> dict[str, Any]:
@@ -52,22 +82,23 @@ class RemootioConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            user_input[CONF_HOST] = user_input[CONF_HOST].strip().lower()
+            errors.update(_normalize_config_input(user_input))
+            if not errors:
+                await self.async_set_unique_id(user_input[CONF_HOST])
+                self._abort_if_unique_id_configured()
 
-            await self.async_set_unique_id(user_input[CONF_HOST])
-            self._abort_if_unique_id_configured()
-
-            try:
-                info = await validate_input(user_input)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
-            else:
-                return self.async_create_entry(title=info["title"], data=user_input)
+            if not errors:
+                try:
+                    info = await validate_input(user_input)
+                except CannotConnect:
+                    errors["base"] = "cannot_connect"
+                except InvalidAuth:
+                    errors["base"] = "invalid_auth"
+                except Exception:
+                    _LOGGER.exception("Unexpected exception")
+                    errors["base"] = "unknown"
+                else:
+                    return self.async_create_entry(title=info["title"], data=user_input)
 
         return self.async_show_form(
             step_id="user",
@@ -82,22 +113,22 @@ class RemootioConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            user_input[CONF_HOST] = user_input[CONF_HOST].strip().lower()
-
-            try:
-                info = await validate_input(user_input)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
-            else:
-                return self.async_update_reload_and_abort(
-                    self._get_reconfigure_entry(),
-                    data_updates=user_input,
-                )
+            errors.update(_normalize_config_input(user_input))
+            if not errors:
+                try:
+                    info = await validate_input(user_input)
+                except CannotConnect:
+                    errors["base"] = "cannot_connect"
+                except InvalidAuth:
+                    errors["base"] = "invalid_auth"
+                except Exception:
+                    _LOGGER.exception("Unexpected exception")
+                    errors["base"] = "unknown"
+                else:
+                    return self.async_update_reload_and_abort(
+                        self._get_reconfigure_entry(),
+                        data_updates=user_input,
+                    )
 
         reconfigure_entry = self._get_reconfigure_entry()
         return self.async_show_form(
@@ -107,8 +138,8 @@ class RemootioConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(
                         CONF_HOST, default=reconfigure_entry.data.get(CONF_HOST, "")
                     ): str,
-                    vol.Required(CONF_API_SECRET_KEY): str,
-                    vol.Required(CONF_API_AUTH_KEY): str,
+                    vol.Required(CONF_API_SECRET_KEY): _SECRET_SELECTOR,
+                    vol.Required(CONF_API_AUTH_KEY): _SECRET_SELECTOR,
                     vol.Optional(
                         CONF_NAME,
                         default=reconfigure_entry.data.get(CONF_NAME, DEFAULT_NAME),

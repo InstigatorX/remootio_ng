@@ -141,6 +141,24 @@ _make_module("homeassistant.components.button", {"ButtonEntity": _ButtonEntity})
 # --- helpers ---
 _make_module("homeassistant.helpers")
 
+class _TextSelectorType:
+    PASSWORD = "password"
+    TEXT = "text"
+
+class _TextSelectorConfig:
+    def __init__(self, **kwargs):
+        self.config = kwargs
+
+class _TextSelector:
+    def __init__(self, config=None):
+        self.config = config
+
+_make_module("homeassistant.helpers.selector", {
+    "TextSelector": _TextSelector,
+    "TextSelectorConfig": _TextSelectorConfig,
+    "TextSelectorType": _TextSelectorType,
+})
+
 class _DeviceInfo(dict):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -211,6 +229,10 @@ class _DataUpdateCoordinator:
         self.data = data
         self.last_update_success = True
         self.async_update_listeners()
+
+    def async_set_update_error(self, err: Exception) -> None:
+        self.last_exception = err
+        self.last_update_success = False
 
     def async_update_listeners(self) -> None:
         pass

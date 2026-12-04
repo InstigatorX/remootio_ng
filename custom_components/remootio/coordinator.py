@@ -116,7 +116,10 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         """
         if self._listener is None:
             self._listener = RemootioEventListener(
-                self.api, self._handle_event_state_change
+                self.api,
+                self._handle_event_state_change,
+                on_query_confirmed=self._handle_query_confirmed,
+                on_status_failed=self._handle_status_unconfirmed,
             )
         await self._listener.async_start()
 
@@ -135,6 +138,8 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         # poll-failure streak so a stale count from an earlier blip can't
         # combine with a later, unrelated poll miss to trip the threshold.
         self._consecutive_failures = 0
+        if state not in ("open", "closed"):
+            return
 
         old_state = self._previous_states.get(1)
         if old_state == state:
@@ -149,6 +154,36 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
             signal = f"{SIGNAL_REMOOTIO_STATE_CHANGED}_{self.api.host}_ch1"
             async_dispatcher_send(self.hass, signal, old_state, state)
 
+    async def _handle_query_confirmed(self, state: str | None) -> None:
+        """Publish a QUERY the device authenticated, even when state is unchanged.
+
+        An unchanged confirmation still clears an earlier update error, so a
+        cover that was marked unavailable comes back without waiting for the
+        gate to move.
+        """
+        self._consecutive_failures = 0
+        new_data = dict(self.data or self._previous_states)
+        if state in ("open", "closed"):
+            old_state = self._previous_states.get(1)
+            new_data[1] = state
+            self._previous_states[1] = state
+            if old_state is not None and old_state != state:
+                signal = f"{SIGNAL_REMOOTIO_STATE_CHANGED}_{self.api.host}_ch1"
+                async_dispatcher_send(self.hass, signal, old_state, state)
+        self.async_set_updated_data(new_data)
+
+    async def _handle_status_unconfirmed(self) -> None:
+        """The listener's QUERY was not answered. Stop showing a stale gate."""
+        _LOGGER.warning(
+            "Remootio at %s did not confirm gate state with an authenticated QUERY",
+            self.api.host,
+        )
+        self.async_set_update_error(
+            UpdateFailed(
+                "Remootio status was not confirmed by an authenticated QUERY"
+            )
+        )
+
     async def _async_update_data(self) -> dict[int, str | None]:
         """Query relay 1 only.
 
@@ -156,12 +191,14 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         primary output state.  Relay 2 (secondary) has no queryable state.
 
         Skips the network call while the event listener holds a live,
-        recently-active connection: the device only accepts one WebSocket
-        connection at a time, so opening a second connection for polling
-        would time out while the listener holds the persistent one.  When
-        the listener is down, reconnecting, or reports connected but hasn't
-        received anything in over ``_STALE_LISTENER_SECONDS`` (a half-open
-        TCP connection can leave ``connected`` stuck True long after it's
+        recently-active connection whose last authenticated QUERY is still
+        fresh. The device only accepts one WebSocket connection at a time,
+        so opening a second connection for polling would time out while the
+        listener holds the persistent one. A connected listener with an
+        overdue QUERY fails the update immediately. When the listener is
+        down, reconnecting, or reports connected but hasn't received
+        anything in over ``_STALE_LISTENER_SECONDS`` (a half-open TCP
+        connection can leave ``connected`` stuck True long after it's
         actually stopped delivering anything), polling resumes as a
         fallback so the state can never stay frozen indefinitely.
 
@@ -173,6 +210,13 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         state through an extended outage.
         """
         if self._listener is not None and self._listener.connected:
+            if not self._listener.status_trusted:
+                # The socket is up, but no authenticated QUERY has confirmed
+                # the gate. Holding the previous state here is how a dropped
+                # StateChange used to freeze a closed door after it opened.
+                raise UpdateFailed(
+                    "Remootio status was not confirmed by an authenticated QUERY"
+                )
             if self._listener.seconds_idle < self._STALE_LISTENER_SECONDS:
                 # A live, authenticated listener connection is itself proof
                 # the device is reachable right now.
@@ -206,8 +250,13 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         # but malformed response (e.g. missing "state") is just as much a
         # failure as no response at all, and must not be treated as a
         # successful poll (which would wipe out the last known door state).
-        if response and response.get("state") is not None and response.get("success", True):
-            state = response.get("state")
+        state_value = response.get("state") if response else None
+        if (
+            response
+            and response.get("success", True) is True
+            and state_value in ("open", "closed")
+        ):
+            state = state_value
             self._consecutive_failures = 0
         else:
             self._consecutive_failures += 1

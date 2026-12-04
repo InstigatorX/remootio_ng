@@ -106,13 +106,46 @@ class TestAsyncUpdateData:
     async def test_update_skips_poll_while_listener_connected(self, mock_coordinator):
         """A live event listener holds the only allowed connection — no poll."""
         mock_coordinator._previous_states = {1: "open"}
-        mock_coordinator._listener = MagicMock(connected=True, seconds_idle=0)
+        mock_coordinator._listener = MagicMock(
+            connected=True, seconds_idle=0, status_trusted=True
+        )
         mock_coordinator.api.async_send_command = AsyncMock()
 
         result = await mock_coordinator._async_update_data()
 
         assert result == {1: "open"}
         mock_coordinator.api.async_send_command.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_update_fails_when_listener_has_not_confirmed_state(self, mock_coordinator):
+        """A connected listener that missed its QUERY must not keep stale state."""
+        mock_coordinator._previous_states = {1: "closed"}
+        mock_coordinator._listener = MagicMock(
+            connected=True, seconds_idle=0, status_trusted=False
+        )
+        mock_coordinator.api.async_send_command = AsyncMock()
+
+        with pytest.raises(UpdateFailed):
+            await mock_coordinator._async_update_data()
+
+        mock_coordinator.api.async_send_command.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_query_confirmation_restores_availability(self, mock_coordinator):
+        """A confirmed QUERY republishes state and clears an update error."""
+        mock_coordinator.data = {1: "closed"}
+        mock_coordinator._previous_states = {1: "closed"}
+        mock_coordinator.last_update_success = False
+
+        await mock_coordinator._handle_query_confirmed("closed")
+
+        assert mock_coordinator.data == {1: "closed"}
+        assert mock_coordinator.last_update_success is True
+
+    @pytest.mark.asyncio
+    async def test_status_unconfirmed_marks_coordinator_failed(self, mock_coordinator):
+        await mock_coordinator._handle_status_unconfirmed()
+        assert mock_coordinator.last_update_success is False
 
     @pytest.mark.asyncio
     async def test_update_listener_connected_resets_failure_streak(self, mock_coordinator):
@@ -122,7 +155,9 @@ class TestAsyncUpdateData:
         the unavailable threshold on what's really the first real failure."""
         mock_coordinator._previous_states = {1: "open"}
         mock_coordinator._consecutive_failures = 2
-        mock_coordinator._listener = MagicMock(connected=True, seconds_idle=0)
+        mock_coordinator._listener = MagicMock(
+            connected=True, seconds_idle=0, status_trusted=True
+        )
 
         await mock_coordinator._async_update_data()
 
@@ -138,6 +173,7 @@ class TestAsyncUpdateData:
         mock_coordinator._previous_states = {1: "open"}
         mock_coordinator._listener = MagicMock(
             connected=True,
+            status_trusted=True,
             seconds_idle=mock_coordinator._STALE_LISTENER_SECONDS + 1,
         )
         mock_coordinator.api.async_send_command = AsyncMock(
@@ -354,7 +390,10 @@ class TestEventListenerLifecycle:
             await mock_coordinator.async_start_event_listener()
 
         mock_cls.assert_called_once_with(
-            mock_coordinator.api, mock_coordinator._handle_event_state_change
+            mock_coordinator.api,
+            mock_coordinator._handle_event_state_change,
+            on_query_confirmed=mock_coordinator._handle_query_confirmed,
+            on_status_failed=mock_coordinator._handle_status_unconfirmed,
         )
         mock_listener.async_start.assert_awaited_once()
         assert mock_coordinator._listener is mock_listener
