@@ -79,6 +79,26 @@ class TestCoverMetadata:
         cover = RemootioCover(coordinator, 1)
         assert cover.device_info is coordinator.device_info
 
+    def test_opening_and_closing_follow_coordinator_motion(self):
+        coordinator = _make_coordinator({1: "open"})
+        coordinator.motion = "opening"
+        cover = RemootioCover(coordinator, 1)
+        assert cover.is_opening is True
+        assert cover.is_closing is False
+        coordinator.motion = "closing"
+        assert cover.is_opening is False
+        assert cover.is_closing is True
+
+    @pytest.mark.asyncio
+    async def test_cover_commands_wait_while_party_mode_holds(self):
+        coordinator = _make_coordinator()
+        coordinator.hold_active = True
+        cover = RemootioCover(coordinator, 1)
+        await cover.async_open_cover()
+        await cover.async_close_cover()
+        coordinator.async_open.assert_not_called()
+        coordinator.async_close.assert_not_called()
+
     def test_translation_keys(self):
         coordinator = _make_coordinator()
         cover1 = RemootioCover(coordinator, 1)

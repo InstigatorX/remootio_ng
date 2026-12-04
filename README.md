@@ -4,6 +4,10 @@
 
 Complete Home Assistant integration for Remootio garage door controllers with UI-based configuration, device registry support, real-time push updates, and advanced monitoring capabilities.
 
+### 2.9.0
+
+The cover shows opening and closing for a travel time set under Configure (default 25 seconds). Party mode is a separate switch that holds the gate open, up to 24 hours, until it is turned off.
+
 ### 2.8.0
 
 Inbound frames are authenticated with HMAC-SHA256 before decryption, and the gate is marked unavailable if a periodic status QUERY is not confirmed. API keys are masked in the setup form. Enter the device host and keys in the integration UI. Do not put them in `configuration.yaml`.

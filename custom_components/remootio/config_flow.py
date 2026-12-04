@@ -6,8 +6,14 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_NAME
+from homeassistant.core import callback
 from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
@@ -24,8 +30,17 @@ from .api import (
 from .const import (
     CONF_API_AUTH_KEY,
     CONF_API_SECRET_KEY,
+    CONF_PARTY_DURATION,
+    CONF_TRAVEL_TIME,
     DEFAULT_NAME,
+    DEFAULT_PARTY_DURATION,
+    DEFAULT_TRAVEL_TIME,
     DOMAIN,
+    MAX_PARTY_DURATION,
+    MAX_TRAVEL_TIME,
+    MIN_PARTY_DURATION,
+    MIN_TRAVEL_TIME,
+    bounded_int,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,10 +85,80 @@ async def validate_input(data: dict[str, Any]) -> dict[str, Any]:
     return {"title": data.get(CONF_NAME, DEFAULT_NAME)}
 
 
+class RemootioOptionsFlow(OptionsFlow):
+    """Travel time and party-mode duration.
+
+    OptionsFlow.__init__ has taken a config_entry argument on some Home
+    Assistant versions and not on others. Keep the entry we were given and
+    call the base constructor with no arguments when it allows that.
+    """
+
+    def __init__(self, config_entry: ConfigEntry | None = None) -> None:
+        """Store the entry. Do not rely on the base constructor to do it."""
+        try:
+            super().__init__()
+        except TypeError:
+            super().__init__(config_entry)
+        self._config_entry = config_entry
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None):
+        """Edit travel time and how long party mode holds the output."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_TRAVEL_TIME: bounded_int(
+                        user_input.get(CONF_TRAVEL_TIME),
+                        DEFAULT_TRAVEL_TIME,
+                        MIN_TRAVEL_TIME,
+                        MAX_TRAVEL_TIME,
+                    ),
+                    CONF_PARTY_DURATION: bounded_int(
+                        user_input.get(CONF_PARTY_DURATION),
+                        DEFAULT_PARTY_DURATION,
+                        MIN_PARTY_DURATION,
+                        MAX_PARTY_DURATION,
+                    ),
+                },
+            )
+
+        entry = self._config_entry
+        if entry is None:
+            entry = self.config_entry
+        options = entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_TRAVEL_TIME,
+                        default=options.get(CONF_TRAVEL_TIME, DEFAULT_TRAVEL_TIME),
+                    ): vol.All(
+                        vol.Coerce(int),
+                        vol.Range(min=MIN_TRAVEL_TIME, max=MAX_TRAVEL_TIME),
+                    ),
+                    vol.Required(
+                        CONF_PARTY_DURATION,
+                        default=options.get(CONF_PARTY_DURATION, DEFAULT_PARTY_DURATION),
+                    ): vol.All(
+                        vol.Coerce(int),
+                        vol.Range(min=MIN_PARTY_DURATION, max=MAX_PARTY_DURATION),
+                    ),
+                }
+            ),
+        )
+
+
 class RemootioConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Remootio."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> RemootioOptionsFlow:
+        """Return the options flow."""
+        return RemootioOptionsFlow(config_entry)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

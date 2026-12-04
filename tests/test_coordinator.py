@@ -1,6 +1,7 @@
 """Tests for custom_components.remootio.coordinator."""
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -394,6 +395,7 @@ class TestEventListenerLifecycle:
             mock_coordinator._handle_event_state_change,
             on_query_confirmed=mock_coordinator._handle_query_confirmed,
             on_status_failed=mock_coordinator._handle_status_unconfirmed,
+            on_hold_changed=mock_coordinator._handle_hold_changed,
         )
         mock_listener.async_start.assert_awaited_once()
         assert mock_coordinator._listener is mock_listener
@@ -499,3 +501,188 @@ class TestDeviceInfo:
         assert info["name"] == "Test Garage"
         assert info["manufacturer"] == "Remootio"
         assert info["model"] == "Garage Door Controller"
+
+
+def _exclusive_listener(coordinator):
+    """Attach a listener so a command does not open a real socket."""
+    listener = MagicMock()
+    listener.async_start = AsyncMock()
+    listener.async_stop = AsyncMock()
+    listener.async_request_query = AsyncMock()
+    coordinator._listener = listener
+    return listener
+
+
+class TestTravelAndPartyMode:
+    """Opening/closing is local. Party mode is an OPEN with duration."""
+
+    def test_apply_options_clamps(self, mock_coordinator):
+        mock_coordinator.apply_options({"travel_time": 1, "party_duration": 9999})
+        assert mock_coordinator.travel_time_seconds == 5
+        assert mock_coordinator.party_duration_minutes == 1440
+        mock_coordinator.apply_options({"travel_time": "30", "party_duration": "10"})
+        assert mock_coordinator.travel_time_seconds == 30
+        assert mock_coordinator.party_duration_minutes == 10
+        mock_coordinator.apply_options(None)
+        assert mock_coordinator.travel_time_seconds == 25
+        assert mock_coordinator.party_duration_minutes == 1440
+
+    @pytest.mark.asyncio
+    async def test_opening_continues_after_device_reports_open(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 60
+        mock_coordinator._previous_states[1] = "closed"
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": True, "relayTriggered": True}}
+        )
+        await mock_coordinator.async_open(1)
+        assert mock_coordinator.motion == "opening"
+        await mock_coordinator._handle_event_state_change("open")
+        assert mock_coordinator.motion == "opening"
+        assert mock_coordinator.data[1] == "open"
+
+    @pytest.mark.asyncio
+    async def test_external_open_starts_opening(self, mock_coordinator):
+        mock_coordinator._travel_time = 60
+        mock_coordinator._previous_states[1] = "closed"
+        mock_coordinator.data = {1: "closed"}
+        await mock_coordinator._handle_event_state_change("open")
+        assert mock_coordinator.motion == "opening"
+
+    @pytest.mark.asyncio
+    async def test_closing_clears_when_gate_reports_closed(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 60
+        mock_coordinator._previous_states[1] = "open"
+        mock_coordinator.data = {1: "open"}
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": True}}
+        )
+        await mock_coordinator.async_close(1)
+        assert mock_coordinator.motion == "closing"
+        await mock_coordinator._handle_event_state_change("closed")
+        assert mock_coordinator.motion is None
+
+    @pytest.mark.asyncio
+    async def test_travel_timeout_clears_motion_and_queries(self, mock_coordinator):
+        listener = _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 0.05
+        mock_coordinator._begin_motion("opening")
+        await asyncio.sleep(0.12)
+        assert mock_coordinator.motion is None
+        listener.async_request_query.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_rejected_open_clears_motion(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 60
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": False, "errorCode": "ERR_NO_SENSOR"}}
+        )
+        await mock_coordinator.async_open(1)
+        assert mock_coordinator.motion is None
+
+    @pytest.mark.asyncio
+    async def test_party_mode_on_arms_hold_when_relay_triggers(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 60
+        mock_coordinator._previous_states[1] = "closed"
+        mock_coordinator.apply_options({"party_duration": 90})
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={
+                "response": {"success": True, "relayTriggered": True, "state": "closed"}
+            }
+        )
+        await mock_coordinator.async_enable_party_mode()
+        mock_coordinator.api.async_send_command.assert_awaited_once_with(
+            "OPEN", 1, duration=90
+        )
+        assert mock_coordinator.hold_active is True
+        assert mock_coordinator.hold_until is not None
+        assert mock_coordinator.motion == "opening"
+
+    @pytest.mark.asyncio
+    async def test_party_mode_busy_sets_unknown_hold(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._previous_states[1] = "open"
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}}
+        )
+        await mock_coordinator.async_enable_party_mode()
+        assert mock_coordinator.hold_active is True
+        assert mock_coordinator.hold_until is None
+        assert mock_coordinator.motion is None
+
+    @pytest.mark.asyncio
+    async def test_party_mode_does_not_latch_when_relay_does_not_trigger(
+        self, mock_coordinator
+    ):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._previous_states[1] = "open"
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": True, "relayTriggered": False}}
+        )
+        await mock_coordinator.async_enable_party_mode()
+        assert mock_coordinator.hold_active is False
+        assert mock_coordinator.motion is None
+
+    @pytest.mark.asyncio
+    async def test_party_mode_off_sends_close_and_clears_hold(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 60
+        mock_coordinator._hold_active = True
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": True}}
+        )
+        await mock_coordinator.async_disable_party_mode()
+        mock_coordinator.api.async_send_command.assert_awaited_once_with("CLOSE", 1)
+        assert mock_coordinator.hold_active is False
+        assert mock_coordinator.motion == "closing"
+
+    @pytest.mark.asyncio
+    async def test_party_mode_off_stays_on_when_relay_is_busy(self, mock_coordinator):
+        _exclusive_listener(mock_coordinator)
+        mock_coordinator._travel_time = 60
+        mock_coordinator._hold_active = True
+        mock_coordinator.api.async_send_command = AsyncMock(
+            return_value={"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}}
+        )
+        await mock_coordinator.async_disable_party_mode()
+        assert mock_coordinator.hold_active is True
+        assert mock_coordinator.motion is None
+
+    @pytest.mark.asyncio
+    async def test_cover_commands_are_blocked_while_held(self, mock_coordinator):
+        mock_coordinator._hold_active = True
+        mock_coordinator.api.async_send_command = AsyncMock()
+        await mock_coordinator.async_open(1)
+        await mock_coordinator.async_close(1)
+        await mock_coordinator.async_trigger(1)
+        mock_coordinator.api.async_send_command.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_closed_clears_hold(self, mock_coordinator):
+        mock_coordinator._travel_time = 60
+        mock_coordinator._hold_active = True
+        mock_coordinator._previous_states[1] = "open"
+        mock_coordinator.data = {1: "open"}
+        mock_coordinator._begin_motion("closing")
+        await mock_coordinator._handle_event_state_change("closed")
+        assert mock_coordinator.hold_active is False
+        assert mock_coordinator.motion is None
+        assert mock_coordinator.data[1] == "closed"
+
+    @pytest.mark.asyncio
+    async def test_hold_event_does_not_change_position(self, mock_coordinator):
+        mock_coordinator.data = {1: "open"}
+        mock_coordinator._previous_states[1] = "open"
+        await mock_coordinator._handle_hold_changed(True)
+        assert mock_coordinator.hold_active is True
+        assert mock_coordinator.hold_until is None
+        assert mock_coordinator.data[1] == "open"
+        mock_coordinator._arm_hold(10)
+        until = mock_coordinator.hold_until
+        await mock_coordinator._handle_hold_changed(True)
+        assert mock_coordinator.hold_until == until
+        await mock_coordinator._handle_hold_changed(False)
+        assert mock_coordinator.hold_active is False

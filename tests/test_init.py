@@ -1,6 +1,7 @@
 """Tests for custom_components.remootio.__init__."""
 from __future__ import annotations
 
+import inspect
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -53,8 +54,13 @@ class TestAsyncSetupEntry:
         mock_coordinator.async_config_entry_first_refresh.assert_called_once()
         mock_coordinator.async_start_event_listener.assert_awaited_once()
         hass.config_entries.async_forward_entry_setups.assert_called_once()
-        # Stop listener must be registered for cleanup on unload
-        entry.async_on_unload.assert_called_once_with(mock_coordinator.async_stop_event_listener)
+        # Options updates and a shutdown that stops the listener.
+        callbacks = [call.args[0] for call in entry.async_on_unload.call_args_list]
+        assert len(callbacks) == 2
+        shutdowns = [cb for cb in callbacks if inspect.iscoroutinefunction(cb)]
+        assert len(shutdowns) == 1
+        await shutdowns[0]()
+        mock_coordinator.async_stop_event_listener.assert_awaited_once()
 
 
 class TestAsyncUnloadEntry:

@@ -46,6 +46,22 @@
       "reconfigure_successful": "Reconfiguration successful."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Remootio options",
+        "description": "Travel time is how long the cover shows opening or closing. Party mode duration is how long the gate stays held open when Party mode is turned on.",
+        "data": {
+          "travel_time": "Travel time (seconds)",
+          "party_duration": "Party mode duration (minutes)"
+        },
+        "data_description": {
+          "travel_time": "5 to 180 seconds. The device does not report opening or closing.",
+          "party_duration": "1 to 1440 minutes. Turning Party mode off closes the gate."
+        }
+      }
+    }
+  },
   "entity": {
     "cover": {
       "channel_1": {
@@ -69,6 +85,11 @@
       },
       "last_closed_channel_1": {
         "name": "Last Closed Channel 1"
+      }
+    },
+    "switch": {
+      "party_mode": {
+        "name": "Party mode"
       }
     }
   }

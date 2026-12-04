@@ -7,6 +7,7 @@ import pytest
 
 from custom_components.remootio.api import CannotConnect, InvalidAuth
 from custom_components.remootio.config_flow import RemootioConfigFlow, validate_input
+from custom_components.remootio.const import CONF_PARTY_DURATION, CONF_TRAVEL_TIME
 
 
 CONF_HOST = "host"
@@ -155,3 +156,32 @@ class TestAsyncStepUser:
 
         validate.assert_not_called()
         assert flow.async_show_form.call_args[1]["errors"]["api_secret_key"] == "invalid_key"
+
+
+class TestOptionsFlow:
+
+    @pytest.mark.asyncio
+    async def test_options_flow_saves_travel_time(self):
+        entry = MagicMock()
+        entry.options = {}
+        flow = RemootioConfigFlow.async_get_options_flow(entry)
+        form = await flow.async_step_init()
+        assert form["type"] == "form"
+        assert form["step_id"] == "init"
+
+        result = await flow.async_step_init(
+            {CONF_TRAVEL_TIME: 30, CONF_PARTY_DURATION: 90}
+        )
+        assert result["type"] == "create_entry"
+        assert result["data"] == {CONF_TRAVEL_TIME: 30, CONF_PARTY_DURATION: 90}
+
+    @pytest.mark.asyncio
+    async def test_options_flow_clamps_out_of_range_values(self):
+        entry = MagicMock()
+        entry.options = {CONF_TRAVEL_TIME: 40, CONF_PARTY_DURATION: 15}
+        flow = RemootioConfigFlow.async_get_options_flow(entry)
+        result = await flow.async_step_init(
+            {CONF_TRAVEL_TIME: 1, CONF_PARTY_DURATION: 5000}
+        )
+        assert result["data"][CONF_TRAVEL_TIME] == 5
+        assert result["data"][CONF_PARTY_DURATION] == 1440

@@ -241,11 +241,13 @@ class RemootioEventListener:
         on_state_change: Callable[[str], Awaitable[None]],
         on_query_confirmed: Callable[[str | None], Awaitable[None]] | None = None,
         on_status_failed: Callable[[], Awaitable[None]] | None = None,
+        on_hold_changed: Callable[[bool], Awaitable[None]] | None = None,
     ) -> None:
         self._api = api
         self._on_state_change = on_state_change
         self._on_query_confirmed = on_query_confirmed
         self._on_status_failed = on_status_failed
+        self._on_hold_changed = on_hold_changed
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         self._last_event_cnt: int = -1
@@ -256,6 +258,10 @@ class RemootioEventListener:
         self._pending_query_id: int | None = None
         self._query_sent_at = 0.0
         self._last_query_ok_at = 0.0
+        self._websocket = None
+        # Serializes QUERY sends so a travel-time refresh cannot reuse an
+        # action id the watchdog is sending on the same socket.
+        self._send_lock = asyncio.Lock()
 
     @property
     def connected(self) -> bool:
@@ -341,6 +347,7 @@ class RemootioEventListener:
         uri = self._api.websocket_uri
         watchdog_task: asyncio.Task | None = None
         async with websockets.connect(uri, ping_interval=None) as websocket:
+            self._websocket = websocket
             try:
                 session_key_hex, initial_action_id = await self._api._async_authenticate(
                     websocket
@@ -383,6 +390,7 @@ class RemootioEventListener:
                     await self._handle_event(decrypted.get("event", {}))
             finally:
                 self._connected = False
+                self._websocket = None
                 self._pending_query_id = None
                 if watchdog_task is not None:
                     watchdog_task.cancel()
@@ -390,24 +398,41 @@ class RemootioEventListener:
                         await watchdog_task
                 self._session_key_hex = None
 
+    async def async_request_query(self) -> None:
+        """QUERY on the live socket. A second connection would be rejected."""
+        websocket = self._websocket
+        if websocket is None or self._session_key_hex is None:
+            return
+        if self._pending_query_id is not None:
+            return
+        try:
+            await self._send_query(websocket)
+        except Exception:
+            _LOGGER.debug("On-demand QUERY failed", exc_info=True)
+
     async def _send_query(self, websocket) -> None:
         """Send the next QUERY and remember its action id."""
-        if self._session_key_hex is None:
-            raise CannotConnect("Not authenticated")
-        action_id = (self._last_action_id + 1) % 0x7FFFFFFF
-        self._last_action_id = action_id
-        self._pending_query_id = action_id
-        self._query_sent_at = asyncio.get_running_loop().time()
-        await asyncio.wait_for(
-            websocket.send(
-                build_encrypted_message(
-                    {"action": {"type": "QUERY", "id": action_id}},
-                    self._session_key_hex,
-                    self._api._api_auth_key,
-                )
-            ),
-            timeout=self._IO_TIMEOUT,
-        )
+        async with self._send_lock:
+            if self._session_key_hex is None:
+                raise CannotConnect("Not authenticated")
+            # A QUERY is already in flight. Sending another would replace
+            # the id the response has to match.
+            if self._pending_query_id is not None:
+                return
+            action_id = (self._last_action_id + 1) % 0x7FFFFFFF
+            self._last_action_id = action_id
+            self._pending_query_id = action_id
+            self._query_sent_at = asyncio.get_running_loop().time()
+            await asyncio.wait_for(
+                websocket.send(
+                    build_encrypted_message(
+                        {"action": {"type": "QUERY", "id": action_id}},
+                        self._session_key_hex,
+                        self._api._api_auth_key,
+                    )
+                ),
+                timeout=self._IO_TIMEOUT,
+            )
 
     async def _handle_response(self, response: object, loop: asyncio.AbstractEventLoop) -> None:
         """Apply a QUERY response only when it matches the QUERY we sent."""
@@ -428,9 +453,33 @@ class RemootioEventListener:
         elif confirmed is not None:
             await self._on_state_change(confirmed)
 
+    async def _notify_hold(self, active: bool) -> None:
+        """Tell the coordinator the output hold changed.
+
+        Hold frames are logging events. Their counter must not move the
+        StateChange cursor, or the next real state event is dropped as a replay.
+        """
+        if self._on_hold_changed is None:
+            return
+        try:
+            await self._on_hold_changed(active)
+        except Exception:
+            _LOGGER.debug("Remootio hold callback raised", exc_info=True)
+
     async def _handle_event(self, event: object) -> None:
-        """Apply an authenticated StateChange for open or closed."""
-        if not isinstance(event, dict) or event.get("type") != "StateChange":
+        """Apply an authenticated StateChange, or a primary-output hold event."""
+        if not isinstance(event, dict):
+            return
+        event_type = event.get("type")
+        # The phone's party mode shows up as these frames when API logging
+        # is enabled. They do not say whether the gate is open.
+        if event_type in ("Output1Activated", "OutputHeldActive"):
+            await self._notify_hold(True)
+            return
+        if event_type == "Output1Deactivated":
+            await self._notify_hold(False)
+            return
+        if event_type != "StateChange":
             return
         state = event.get("state")
         if state not in _ALLOWED_GATE_STATES:
@@ -634,7 +683,10 @@ class RemootioAPI:
         return session_key_hex, initial_action_id
 
     async def async_send_command(
-        self, command_type: str, relay_number: int
+        self,
+        command_type: str,
+        relay_number: int,
+        duration: int | None = None,
     ) -> dict | None:
         """Open WS, authenticate, send command, return decrypted response dict.
 
@@ -657,12 +709,15 @@ class RemootioAPI:
                     else command_type
                 )
 
-                command_payload = {
-                    "action": {
-                        "type": api_action_type,
-                        "id": action_id,
-                    }
+                action: dict = {
+                    "type": api_action_type,
+                    "id": action_id,
                 }
+                # duration is minutes the primary output stays on. OPEN uses
+                # it to hold the gate open (party mode). Omit it for a pulse.
+                if isinstance(duration, int) and not isinstance(duration, bool):
+                    action["duration"] = duration
+                command_payload = {"action": action}
 
                 _LOGGER.debug(
                     "Command payload for relay %d: %s",

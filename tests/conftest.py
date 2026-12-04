@@ -36,18 +36,33 @@ class _ConfigEntry:
         self.entry_id = entry_id
         self.data = data or {}
 
+class _OptionsFlow:
+    """Stand-in for homeassistant.config_entries.OptionsFlow."""
+
+    def __init__(self, config_entry=None):
+        self.config_entry = config_entry
+
+    def async_show_form(self, **kwargs):
+        return {"type": "form", **kwargs}
+
+    def async_create_entry(self, *, title="", data=None, **kwargs):
+        return {"type": "create_entry", "title": title, "data": data}
+
+
 _make_module("homeassistant.config_entries", {
     "ConfigEntry": _ConfigEntry,
     "ConfigFlow": type("ConfigFlow", (), {
         "__init_subclass__": classmethod(lambda cls, **kw: None),
     }),
     "ConfigFlowResult": dict,
+    "OptionsFlow": _OptionsFlow,
 })
 
 class _Platform:
     COVER = "cover"
     BUTTON = "button"
     SENSOR = "sensor"
+    SWITCH = "switch"
 
 _make_module("homeassistant.const", {
     "CONF_HOST": "host",
@@ -69,11 +84,23 @@ class _Vol:
     @staticmethod
     def Optional(key, **kwargs):
         return key
+    @staticmethod
+    def All(*args):
+        return args[0] if args else None
+    @staticmethod
+    def Coerce(target):
+        return target
+    @staticmethod
+    def Range(min=None, max=None):
+        return (min, max)
 
 _make_module("voluptuous", {
     "Schema": _VolSchema,
     "Required": _Vol.Required,
     "Optional": _Vol.Optional,
+    "All": _Vol.All,
+    "Coerce": _Vol.Coerce,
+    "Range": _Vol.Range,
 })
 
 # --- sensor platform ---
@@ -137,6 +164,15 @@ class _ButtonEntity:
     _attr_icon = None
 
 _make_module("homeassistant.components.button", {"ButtonEntity": _ButtonEntity})
+
+# --- switch platform ---
+class _SwitchEntity:
+    _attr_has_entity_name = False
+    _attr_unique_id = None
+    _attr_name = None
+    _attr_icon = None
+
+_make_module("homeassistant.components.switch", {"SwitchEntity": _SwitchEntity})
 
 # --- helpers ---
 _make_module("homeassistant.helpers")
@@ -292,7 +328,9 @@ def mock_coordinator(mock_hass, mock_api):
     """Return a real RemootioCoordinator with mocked dependencies."""
     coordinator = RemootioCoordinator(mock_hass, mock_api, "Test Garage")
     coordinator._previous_states = {1: None, 2: None}
-    return coordinator
+    yield coordinator
+    coordinator._clear_motion()
+    coordinator._clear_hold()
 
 
 def make_query_response(state: str) -> dict:

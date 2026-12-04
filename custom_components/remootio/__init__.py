@@ -18,7 +18,19 @@ from .coordinator import RemootioCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.COVER, Platform.BUTTON, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.COVER,
+    Platform.BUTTON,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
+
+
+async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Apply Configure changes without reloading the entry."""
+    coordinator: RemootioCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.apply_options(entry.options)
+    coordinator.async_update_listeners()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -34,10 +46,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass,
         api,
         name=entry.data.get(CONF_NAME, DEFAULT_NAME),
+        options=entry.options,
     )
     await coordinator.async_config_entry_first_refresh()
     await coordinator.async_start_event_listener()
-    entry.async_on_unload(coordinator.async_stop_event_listener)
+
+    async def _async_shutdown() -> None:
+        coordinator._clear_motion()
+        coordinator._clear_hold()
+        await coordinator.async_stop_event_listener()
+
+    entry.async_on_unload(entry.add_update_listener(_async_update_options))
+    entry.async_on_unload(_async_shutdown)
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 

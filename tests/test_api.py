@@ -142,6 +142,47 @@ class TestAsyncSendCommand:
         assert result["response"]["state"] == "open"
 
     @pytest.mark.asyncio
+    async def test_async_send_command_includes_duration(self):
+        """Party mode sends OPEN with a duration in minutes."""
+        api = RemootioAPI(TEST_HOST, TEST_SECRET_KEY, TEST_AUTH_KEY)
+        challenge_payload = {
+            "challenge": {
+                "sessionKey": b64encode(bytes.fromhex(TEST_SECRET_KEY)).decode(),
+                "initialActionId": 100,
+            }
+        }
+        encrypted_challenge = encrypt_frame(challenge_payload, TEST_SECRET_KEY, TEST_AUTH_KEY)
+        auth_response = {
+            "type": "ENCRYPTED",
+            "data": {"iv": encrypted_challenge["iv"], "payload": encrypted_challenge["payload"]},
+            "mac": encrypted_challenge["mac"],
+        }
+        command_result_payload = {"response": {"success": True, "relayTriggered": True}}
+        encrypted_cmd_response = encrypt_frame(command_result_payload, TEST_SECRET_KEY, TEST_AUTH_KEY)
+        cmd_response = {
+            "type": "ENCRYPTED",
+            "data": {
+                "iv": encrypted_cmd_response["iv"],
+                "payload": encrypted_cmd_response["payload"],
+            },
+            "mac": encrypted_cmd_response["mac"],
+        }
+        ws_mock = AsyncMock()
+        ws_mock.recv = AsyncMock(side_effect=[json.dumps(auth_response), json.dumps(cmd_response)])
+        ws_mock.send = AsyncMock()
+        mock_connect = AsyncMock()
+        mock_connect.__aenter__ = AsyncMock(return_value=ws_mock)
+        mock_connect.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("custom_components.remootio.api.websockets.connect", return_value=mock_connect):
+            await api.async_send_command("OPEN", 1, duration=15)
+
+        sent = json.loads(ws_mock.send.await_args_list[1].args[0])
+        command = decrypt_frame(sent["data"], TEST_SECRET_KEY)
+        assert command["action"]["type"] == "OPEN"
+        assert command["action"]["duration"] == 15
+
+    @pytest.mark.asyncio
     async def test_async_send_command_timeout(self):
         """Timeout during communication returns None."""
         api = RemootioAPI(TEST_HOST, TEST_SECRET_KEY, TEST_AUTH_KEY)
@@ -644,6 +685,29 @@ class TestRemootioEventListener:
             await listener._connect_and_listen()
 
         callback.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_hold_events_do_not_move_gate_state(self):
+        """Output hold frames update the hold flag and leave the event cursor."""
+        listener, callback = self._make_listener()
+        hold = AsyncMock()
+        listener._on_hold_changed = hold
+
+        await listener._handle_event(
+            {"type": "Output1Activated", "cnt": 4, "state": "open"}
+        )
+        await listener._handle_event({"type": "OutputHeldActive", "cnt": 5})
+        hold.assert_awaited_with(True)
+        assert listener._last_event_cnt == -1
+        callback.assert_not_awaited()
+
+        await listener._handle_event({"type": "Output1Deactivated", "cnt": 6})
+        hold.assert_awaited_with(False)
+        await listener._handle_event(
+            {"type": "StateChange", "state": "closed", "cnt": 4}
+        )
+        callback.assert_awaited_once_with("closed")
+        assert listener._last_event_cnt == 4
 
     @pytest.mark.asyncio
     async def test_ignores_no_sensor_state(self):

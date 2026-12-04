@@ -31,4 +31,8 @@ async def async_get_config_entry_diagnostics(
         "relay_states": coordinator.data,
         "update_interval_seconds": coordinator.update_interval.total_seconds(),
         "last_update_success": coordinator.last_update_success,
+        "motion": coordinator.motion,
+        "party_mode": coordinator.hold_active,
+        "travel_time_seconds": coordinator.travel_time_seconds,
+        "party_duration_minutes": coordinator.party_duration_minutes,
     }

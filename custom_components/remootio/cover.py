@@ -68,18 +68,41 @@ class RemootioCover(CoordinatorEntity[RemootioCoordinator], CoverEntity):
             return None
         return state == "open"
 
+    @property
+    def is_opening(self) -> bool:
+        """True while the gate is inferred to be traveling open.
+
+        Home Assistant checks this before is_closed, so the cover stays
+        "opening" for the configured travel time even after the sensor
+        already says open.
+        """
+        return getattr(self.coordinator, "motion", None) == "opening"
+
+    @property
+    def is_closing(self) -> bool:
+        """True while the gate is inferred to be traveling closed."""
+        return getattr(self.coordinator, "motion", None) == "closing"
+
     async def async_open_cover(self, **kwargs) -> None:
         """Open the cover.
 
         Uses the directional OPEN command (not TRIGGER, which toggles) so
-        this is a no-op when the door is already open.
+        this is a no-op when the door is already open. Party mode holds
+        the output, and the device would answer ERR_RELAY_BUSY.
         """
+        if self.coordinator.hold_active is True:
+            _LOGGER.info("Open ignored because party mode is holding the gate")
+            return
         await self.coordinator.async_open(self._relay_number)
 
     async def async_close_cover(self, **kwargs) -> None:
         """Close the cover.
 
         Uses the directional CLOSE command (not TRIGGER, which toggles) so
-        this is a no-op when the door is already closed.
+        this is a no-op when the door is already closed. Turning party mode
+        off is what closes the gate while it is held.
         """
+        if self.coordinator.hold_active is True:
+            _LOGGER.info("Close ignored because party mode is holding the gate")
+            return
         await self.coordinator.async_close(self._relay_number)
