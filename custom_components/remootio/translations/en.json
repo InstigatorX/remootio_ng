@@ -52,12 +52,17 @@
         "title": "Remootio options",
         "description": "Travel time is how long the cover shows opening or closing.",
         "data": {
-          "travel_time": "Travel time (seconds)"
+          "travel_time": "Travel time (seconds)",
+          "check_native_connection": "Test native WebSocket connection once"
         },
         "data_description": {
-          "travel_time": "5 to 180 seconds. The device does not report opening or closing."
+          "travel_time": "5 to 180 seconds. The device does not report opening or closing.",
+          "check_native_connection": "Check port 18757 before saving. This sends no keys or gate commands. Success confirms connectivity only."
         }
       }
+    },
+    "error": {
+      "native_unreachable": "The native WebSocket check failed on port 18757. Check local connectivity or uncheck the test to save settings."
     }
   },
   "entity": {

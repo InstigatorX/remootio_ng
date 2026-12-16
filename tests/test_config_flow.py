@@ -8,6 +8,7 @@ import pytest
 from custom_components.remootio.api import CannotConnect, InvalidAuth
 from custom_components.remootio.config_flow import RemootioConfigFlow, validate_input
 from custom_components.remootio.const import CONF_TRAVEL_TIME
+from tests.conftest import TEST_HOST
 
 
 CONF_HOST = "host"
@@ -185,3 +186,36 @@ class TestOptionsFlow:
         )
         assert result["data"][CONF_TRAVEL_TIME] == 5
         assert "party_duration" not in result["data"]
+
+
+@pytest.mark.asyncio
+async def test_native_check_is_opt_in_and_never_saved():
+    entry = MagicMock()
+    entry.data = {CONF_HOST: TEST_HOST}
+    entry.options = {}
+    flow = RemootioConfigFlow.async_get_options_flow(entry)
+    with patch("custom_components.remootio.config_flow.check_native_connection",
+               new_callable=AsyncMock) as check:
+        await flow.async_step_init({CONF_TRAVEL_TIME: 20})
+        check.assert_not_called()
+        result = await flow.async_step_init(
+            {CONF_TRAVEL_TIME: 20, "check_native_connection": True}
+        )
+        check.assert_awaited_once_with(TEST_HOST)
+        assert result["data"] == {CONF_TRAVEL_TIME: 20}
+
+
+@pytest.mark.asyncio
+async def test_failed_native_check_does_not_save():
+    from custom_components.remootio.native_transport import TransportError
+
+    entry = MagicMock()
+    entry.data = {CONF_HOST: TEST_HOST}
+    flow = RemootioConfigFlow.async_get_options_flow(entry)
+    with patch("custom_components.remootio.config_flow.check_native_connection",
+               new_callable=AsyncMock, side_effect=TransportError("failed")):
+        result = await flow.async_step_init(
+            {CONF_TRAVEL_TIME: 20, "check_native_connection": True}
+        )
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "native_unreachable"}

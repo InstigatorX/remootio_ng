@@ -12,6 +12,23 @@ has no native session implementation. The setup form accepts only the public
 API credentials for the existing gate controls. Never paste a key invitation
 into either field.
 
+#### Optional local connection check
+
+In Home Assistant, open Settings > Devices & services > Remootio > Configure.
+Select **Test native WebSocket connection once** and submit. A successful
+save with that box selected means the WebSocket upgrade succeeded. A failed
+check leaves the form open. The checkbox is never saved. This test opens and
+closes the connection without sending a key, heartbeat or gate command.
+It does not verify the peer's identity, authorization or Party Mode support.
+
+The transport in `native_transport.py` connects to the configured host on
+port 18757. It handles WebSocket messages, bounded queues, opaque envelopes
+and the application heartbeat observed with Ghost Controls 1.7. It rejects
+unknown envelope sizes. The framing is based on observations from one device,
+not a published protocol guarantee. Enrollment, authenticated message handling
+and a native mode codec remain unresolved. No background connection is opened
+by default.
+
 Earlier builds used a timed relay hold. Disabling it could close the gate and
 restart the controller. This branch removes those commands and ignores the
 legacy duration option. Upgrading does not cancel a hold already in progress.

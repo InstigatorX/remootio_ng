@@ -38,8 +38,10 @@ from .const import (
     MIN_TRAVEL_TIME,
     bounded_int,
 )
+from .native_transport import TransportError, check_native_connection
 
 _LOGGER = logging.getLogger(__name__)
+_CHECK_NATIVE = "check_native_connection"
 
 _SECRET_SELECTOR = TextSelector(
     TextSelectorConfig(type=TextSelectorType.PASSWORD)
@@ -98,8 +100,15 @@ class RemootioOptionsFlow(OptionsFlow):
         self._config_entry = config_entry
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
-        """Edit cover travel time."""
-        if user_input is not None:
+        """Apply travel time and optionally verify a single WebSocket upgrade."""
+        entry = self._config_entry if self._config_entry is not None else self.config_entry
+        errors = {}
+        if user_input is not None and user_input.get(_CHECK_NATIVE) is True:
+            try:
+                await check_native_connection(entry.data[CONF_HOST])
+            except (ValueError, TransportError):
+                errors["base"] = "native_unreachable"
+        if user_input is not None and not errors:
             return self.async_create_entry(
                 title="",
                 data={
@@ -112,14 +121,13 @@ class RemootioOptionsFlow(OptionsFlow):
                 },
             )
 
-        entry = self._config_entry
-        if entry is None:
-            entry = self.config_entry
-        options = entry.options
+        options = user_input or entry.options
         return self.async_show_form(
             step_id="init",
+            errors=errors,
             data_schema=vol.Schema(
                 {
+                    vol.Optional(_CHECK_NATIVE, default=False): bool,
                     vol.Required(
                         CONF_TRAVEL_TIME,
                         default=options.get(CONF_TRAVEL_TIME, DEFAULT_TRAVEL_TIME),
