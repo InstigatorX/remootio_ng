@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -514,18 +514,15 @@ def _exclusive_listener(coordinator):
 
 
 class TestTravelAndPartyMode:
-    """Opening/closing is local. Party mode is an OPEN with duration."""
+    """Cover travel and relay guard tests."""
 
     def test_apply_options_clamps(self, mock_coordinator):
         mock_coordinator.apply_options({"travel_time": 1, "party_duration": 9999})
         assert mock_coordinator.travel_time_seconds == 5
-        assert mock_coordinator.party_duration_minutes == 1440
         mock_coordinator.apply_options({"travel_time": "30", "party_duration": "10"})
         assert mock_coordinator.travel_time_seconds == 30
-        assert mock_coordinator.party_duration_minutes == 10
         mock_coordinator.apply_options(None)
         assert mock_coordinator.travel_time_seconds == 25
-        assert mock_coordinator.party_duration_minutes == 1440
 
     @pytest.mark.asyncio
     async def test_opening_continues_after_device_reports_open(self, mock_coordinator):
@@ -583,167 +580,6 @@ class TestTravelAndPartyMode:
         assert mock_coordinator.motion is None
 
     @pytest.mark.asyncio
-    async def test_party_mode_on_arms_hold_when_relay_triggers(self, mock_coordinator):
-        _exclusive_listener(mock_coordinator)
-        mock_coordinator._travel_time = 60
-        mock_coordinator._previous_states[1] = "closed"
-        mock_coordinator.apply_options({"party_duration": 90})
-        mock_coordinator.api.async_send_command = AsyncMock(
-            return_value={
-                "response": {"success": True, "relayTriggered": True, "state": "closed"}
-            }
-        )
-        await mock_coordinator.async_enable_party_mode()
-        mock_coordinator.api.async_send_command.assert_awaited_once_with(
-            "OPEN", 1, duration=90
-        )
-        assert mock_coordinator.hold_active is True
-        assert mock_coordinator.hold_until is not None
-        assert mock_coordinator.motion == "opening"
-
-    @pytest.mark.asyncio
-    async def test_party_mode_busy_sets_unknown_hold(self, mock_coordinator):
-        _exclusive_listener(mock_coordinator)
-        mock_coordinator._previous_states[1] = "open"
-        mock_coordinator.api.async_send_command = AsyncMock(
-            return_value={"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}}
-        )
-        await mock_coordinator.async_enable_party_mode()
-        assert mock_coordinator.hold_active is True
-        assert mock_coordinator.hold_until is None
-        assert mock_coordinator.motion is None
-
-    @pytest.mark.asyncio
-    async def test_party_mode_holds_an_open_gate_with_trigger(self, mock_coordinator):
-        """OPEN does nothing once the gate is open, so the auto-close timer
-        keeps counting. TRIGGER with duration is the latch."""
-        _exclusive_listener(mock_coordinator)
-        mock_coordinator._previous_states[1] = "open"
-        mock_coordinator.apply_options({"party_duration": 90})
-        mock_coordinator.api.async_send_command = AsyncMock(
-            return_value={"response": {"success": True, "relayTriggered": True, "state": "open"}}
-        )
-        await mock_coordinator.async_enable_party_mode()
-        mock_coordinator.api.async_send_command.assert_awaited_once_with(
-            "TRIGGER", 1, duration=90
-        )
-        assert mock_coordinator.hold_active is True
-        assert mock_coordinator.motion is None
-
-    @pytest.mark.asyncio
-    async def test_party_mode_falls_back_to_trigger_when_open_does_not_hold(
-        self, mock_coordinator
-    ):
-        _exclusive_listener(mock_coordinator)
-        mock_coordinator._travel_time = 60
-        mock_coordinator._previous_states[1] = "closed"
-        mock_coordinator.apply_options({"party_duration": 90})
-        mock_coordinator.api.async_send_command = AsyncMock(
-            side_effect=[
-                {"response": {"success": True, "relayTriggered": False, "state": "open"}},
-                {"response": {"success": True, "relayTriggered": True, "state": "open"}},
-            ]
-        )
-        await mock_coordinator.async_enable_party_mode()
-        assert mock_coordinator.api.async_send_command.await_args_list[0].args == ("OPEN", 1)
-        assert mock_coordinator.api.async_send_command.await_args_list[0].kwargs == {
-            "duration": 90
-        }
-        assert mock_coordinator.api.async_send_command.await_args_list[1].args == (
-            "TRIGGER",
-            1,
-        )
-        assert mock_coordinator.hold_active is True
-
-    @pytest.mark.asyncio
-    async def test_party_mode_does_not_latch_when_relay_does_not_trigger(
-        self, mock_coordinator
-    ):
-        _exclusive_listener(mock_coordinator)
-        mock_coordinator._previous_states[1] = "open"
-        mock_coordinator.api.async_send_command = AsyncMock(
-            return_value={"response": {"success": True, "relayTriggered": False}}
-        )
-        await mock_coordinator.async_enable_party_mode()
-        mock_coordinator.api.async_send_command.assert_awaited_once_with(
-            "TRIGGER", 1, duration=1440
-        )
-        assert mock_coordinator.hold_active is False
-        assert mock_coordinator.motion is None
-
-    @pytest.mark.asyncio
-    async def test_party_mode_off_sends_close_and_clears_hold(self, mock_coordinator):
-        _exclusive_listener(mock_coordinator)
-        mock_coordinator._travel_time = 60
-        mock_coordinator._hold_active = True
-        mock_coordinator.api.async_send_command = AsyncMock(
-            return_value={"response": {"success": True}}
-        )
-        await mock_coordinator.async_disable_party_mode()
-        mock_coordinator.api.async_send_command.assert_awaited_once_with("CLOSE", 1)
-        assert mock_coordinator.hold_active is False
-        assert mock_coordinator.motion == "closing"
-
-    @pytest.mark.asyncio
-    async def test_party_mode_off_restarts_a_busy_relay_then_closes(self, mock_coordinator):
-        """CLOSE during a hold is ERR_RELAY_BUSY. RESTART drops the relay."""
-        listener = _exclusive_listener(mock_coordinator)
-        listener.connected = True
-        mock_coordinator._travel_time = 60
-        mock_coordinator._hold_active = True
-        mock_coordinator.api.async_send_command = AsyncMock(
-            side_effect=[
-                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
-                {"response": {"success": True, "type": "RESTART", "relayTriggered": False}},
-                {"response": {"success": True, "relayTriggered": True, "state": "open"}},
-            ]
-        )
-        await mock_coordinator.async_disable_party_mode()
-        assert mock_coordinator.api.async_send_command.await_args_list == [
-            call("CLOSE", 1),
-            call("RESTART", 1),
-            call("CLOSE", 1),
-        ]
-        assert mock_coordinator.hold_active is False
-        assert mock_coordinator.motion == "closing"
-
-    @pytest.mark.asyncio
-    async def test_party_mode_off_stays_on_when_restart_is_refused(self, mock_coordinator):
-        listener = _exclusive_listener(mock_coordinator)
-        listener.connected = False
-        mock_coordinator._RESTART_WAIT_SECONDS = 0
-        mock_coordinator._travel_time = 60
-        mock_coordinator._hold_active = True
-        mock_coordinator.api.async_send_command = AsyncMock(
-            side_effect=[
-                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
-                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
-            ]
-        )
-        await mock_coordinator.async_disable_party_mode()
-        assert mock_coordinator.api.async_send_command.await_count == 2
-        assert mock_coordinator.hold_active is True
-        assert mock_coordinator.motion is None
-
-    @pytest.mark.asyncio
-    async def test_party_mode_off_stays_on_when_device_does_not_return(self, mock_coordinator):
-        listener = _exclusive_listener(mock_coordinator)
-        listener.connected = False
-        mock_coordinator._RESTART_WAIT_SECONDS = 0
-        mock_coordinator._travel_time = 60
-        mock_coordinator._hold_active = True
-        mock_coordinator.api.async_send_command = AsyncMock(
-            side_effect=[
-                {"response": {"success": False, "errorCode": "ERR_RELAY_BUSY"}},
-                None,
-            ]
-        )
-        await mock_coordinator.async_disable_party_mode()
-        assert mock_coordinator.api.async_send_command.await_count == 2
-        assert mock_coordinator.hold_active is True
-        assert mock_coordinator.motion is None
-
-    @pytest.mark.asyncio
     async def test_cover_commands_are_blocked_while_held(self, mock_coordinator):
         mock_coordinator._hold_active = True
         mock_coordinator.api.async_send_command = AsyncMock()
@@ -770,11 +606,6 @@ class TestTravelAndPartyMode:
         mock_coordinator._previous_states[1] = "open"
         await mock_coordinator._handle_hold_changed(True)
         assert mock_coordinator.hold_active is True
-        assert mock_coordinator.hold_until is None
         assert mock_coordinator.data[1] == "open"
-        mock_coordinator._arm_hold(10)
-        until = mock_coordinator.hold_until
-        await mock_coordinator._handle_hold_changed(True)
-        assert mock_coordinator.hold_until == until
         await mock_coordinator._handle_hold_changed(False)
         assert mock_coordinator.hold_active is False

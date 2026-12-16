@@ -1,19 +1,17 @@
-"""Party mode switch. Holds the gate open until it is turned off."""
+"""Native Party Mode with independent state and explicit commands."""
 from __future__ import annotations
-
-import logging
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import RemootioCoordinator
-
-_LOGGER = logging.getLogger(__name__)
+from .native import PartyModeUnavailable
 
 
 async def async_setup_entry(
@@ -27,11 +25,7 @@ async def async_setup_entry(
 
 
 class RemootioPartyModeSwitch(CoordinatorEntity[RemootioCoordinator], SwitchEntity):
-    """Hold the primary output so the gate stays open.
-
-    This is separate from the cover. Cover open and close stay momentary
-    so a voice "open" does not latch the gate.
-    """
+    """Preserve the existing entity ID without falling back to a relay."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "party_mode"
@@ -50,24 +44,40 @@ class RemootioPartyModeSwitch(CoordinatorEntity[RemootioCoordinator], SwitchEnti
         return self.coordinator.device_info
 
     @property
-    def is_on(self) -> bool:
-        """Return True while the output is held."""
-        return self.coordinator.hold_active is True
+    def should_poll(self) -> bool:
+        """Avoid polling a missing native transport."""
+        return self.coordinator.party_mode.configured
 
     @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        """End time when this integration started the hold."""
-        until = self.coordinator.hold_until
-        if until is None:
-            return {}
-        return {"hold_until": until}
+    def available(self) -> bool:
+        """The public API and native connection have independent health."""
+        return self.coordinator.party_mode.state is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.party_mode.state
+
+    async def async_update(self) -> None:
+        """Poll the native client independently of the cover coordinator."""
+        if self.should_poll:
+            try:
+                await self.coordinator.party_mode.refresh()
+            except PartyModeUnavailable:
+                # The next entity state write publishes unavailable.
+                return
+
+    async def _set_mode(self, enabled: bool) -> None:
+        try:
+            await self.coordinator.party_mode.set_enabled(enabled)
+        except PartyModeUnavailable as exc:
+            raise HomeAssistantError(str(exc)) from exc
+        finally:
+            self.coordinator.async_update_listeners()
 
     async def async_turn_on(self, **kwargs) -> None:
-        """Send OPEN with the configured duration."""
-        _LOGGER.debug("Party mode turned on")
-        await self.coordinator.async_enable_party_mode()
+        """Request native Party Mode."""
+        await self._set_mode(True)
 
     async def async_turn_off(self, **kwargs) -> None:
-        """Close the gate. A hold still running is dropped by restarting the device."""
-        _LOGGER.debug("Party mode turned off")
-        await self.coordinator.async_disable_party_mode()
+        """Restore normal operation without commanding motion."""
+        await self._set_mode(False)

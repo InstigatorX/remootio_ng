@@ -30,15 +30,11 @@ from .api import (
 from .const import (
     CONF_API_AUTH_KEY,
     CONF_API_SECRET_KEY,
-    CONF_PARTY_DURATION,
     CONF_TRAVEL_TIME,
     DEFAULT_NAME,
-    DEFAULT_PARTY_DURATION,
     DEFAULT_TRAVEL_TIME,
     DOMAIN,
-    MAX_PARTY_DURATION,
     MAX_TRAVEL_TIME,
-    MIN_PARTY_DURATION,
     MIN_TRAVEL_TIME,
     bounded_int,
 )
@@ -86,7 +82,7 @@ async def validate_input(data: dict[str, Any]) -> dict[str, Any]:
 
 
 class RemootioOptionsFlow(OptionsFlow):
-    """Travel time and party-mode duration.
+    """Cover travel time.
 
     OptionsFlow.__init__ has taken a config_entry argument on some Home
     Assistant versions and not on others. Keep the entry we were given and
@@ -102,7 +98,7 @@ class RemootioOptionsFlow(OptionsFlow):
         self._config_entry = config_entry
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
-        """Edit travel time and how long party mode holds the output."""
+        """Edit cover travel time."""
         if user_input is not None:
             return self.async_create_entry(
                 title="",
@@ -112,12 +108,6 @@ class RemootioOptionsFlow(OptionsFlow):
                         DEFAULT_TRAVEL_TIME,
                         MIN_TRAVEL_TIME,
                         MAX_TRAVEL_TIME,
-                    ),
-                    CONF_PARTY_DURATION: bounded_int(
-                        user_input.get(CONF_PARTY_DURATION),
-                        DEFAULT_PARTY_DURATION,
-                        MIN_PARTY_DURATION,
-                        MAX_PARTY_DURATION,
                     ),
                 },
             )
@@ -136,13 +126,6 @@ class RemootioOptionsFlow(OptionsFlow):
                     ): vol.All(
                         vol.Coerce(int),
                         vol.Range(min=MIN_TRAVEL_TIME, max=MAX_TRAVEL_TIME),
-                    ),
-                    vol.Required(
-                        CONF_PARTY_DURATION,
-                        default=options.get(CONF_PARTY_DURATION, DEFAULT_PARTY_DURATION),
-                    ): vol.All(
-                        vol.Coerce(int),
-                        vol.Range(min=MIN_PARTY_DURATION, max=MAX_PARTY_DURATION),
                     ),
                 }
             ),

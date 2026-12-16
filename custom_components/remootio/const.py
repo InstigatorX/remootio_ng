@@ -8,7 +8,6 @@ DOMAIN = "remootio"
 CONF_API_SECRET_KEY = "api_secret_key"
 CONF_API_AUTH_KEY = "api_auth_key"
 CONF_TRAVEL_TIME = "travel_time"
-CONF_PARTY_DURATION = "party_duration"
 
 DEFAULT_NAME = "Remootio Garage Door"
 DEFAULT_PORT = 8080
@@ -18,12 +17,6 @@ DEFAULT_PORT = 8080
 DEFAULT_TRAVEL_TIME = 25
 MIN_TRAVEL_TIME = 5
 MAX_TRAVEL_TIME = 180
-
-# Minutes an OPEN duration holds the output. 1440 is the longest hold
-# other Remootio clients send.
-DEFAULT_PARTY_DURATION = 1440
-MIN_PARTY_DURATION = 1
-MAX_PARTY_DURATION = 1440
 
 MANUFACTURER = "Remootio"
 MODEL = "Garage Door Controller"

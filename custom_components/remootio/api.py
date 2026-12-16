@@ -471,8 +471,7 @@ class RemootioEventListener:
         if not isinstance(event, dict):
             return
         event_type = event.get("type")
-        # The phone's party mode shows up as these frames when API logging
-        # is enabled. They do not say whether the gate is open.
+        # Output activity alone says nothing about native Party Mode.
         if event_type in ("Output1Activated", "OutputHeldActive"):
             await self._notify_hold(True)
             return
@@ -713,8 +712,7 @@ class RemootioAPI:
                     "type": api_action_type,
                     "id": action_id,
                 }
-                # duration is minutes the primary output stays on. OPEN uses
-                # it to hold the gate open (party mode). Omit it for a pulse.
+                # Optional API relay duration, in minutes.
                 if isinstance(duration, int) and not isinstance(duration, bool):
                     action["duration"] = duration
                 command_payload = {"action": action}

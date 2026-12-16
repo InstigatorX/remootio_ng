@@ -87,11 +87,10 @@ class RemootioCover(CoordinatorEntity[RemootioCoordinator], CoverEntity):
         """Open the cover.
 
         Uses the directional OPEN command (not TRIGGER, which toggles) so
-        this is a no-op when the door is already open. Party mode holds
-        the output, and the device would answer ERR_RELAY_BUSY.
+        this is a no-op when the door is already open.
         """
         if self.coordinator.hold_active is True:
-            _LOGGER.info("Open ignored because party mode is holding the gate")
+            _LOGGER.info("Open ignored because the relay is held")
             return
         await self.coordinator.async_open(self._relay_number)
 
@@ -99,10 +98,9 @@ class RemootioCover(CoordinatorEntity[RemootioCoordinator], CoverEntity):
         """Close the cover.
 
         Uses the directional CLOSE command (not TRIGGER, which toggles) so
-        this is a no-op when the door is already closed. Turning party mode
-        off is what closes the gate while it is held.
+        this is a no-op when the door is already closed.
         """
         if self.coordinator.hold_active is True:
-            _LOGGER.info("Close ignored because party mode is holding the gate")
+            _LOGGER.info("Close ignored because the relay is held")
             return
         await self.coordinator.async_close(self._relay_number)

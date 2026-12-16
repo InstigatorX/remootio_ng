@@ -69,7 +69,7 @@ _make_module("homeassistant.const", {
     "CONF_NAME": "name",
     "Platform": _Platform,
 })
-_make_module("homeassistant.exceptions")
+_make_module("homeassistant.exceptions", {"HomeAssistantError": type("HomeAssistantError", (Exception,), {})})
 
 # --- voluptuous stub (used by config_flow) ---
 class _VolSchema:

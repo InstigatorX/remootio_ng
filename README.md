@@ -4,13 +4,29 @@
 
 Complete Home Assistant integration for Remootio garage door controllers with UI-based configuration, device registry support, real-time push updates, and advanced monitoring capabilities.
 
-### 2.9.1
+### Native Party Mode development branch
 
-Party mode holds the output when the gate is already open, so the auto-close countdown stops. A closed gate is still opened and held.
+**Party Mode is unavailable on this branch.** The switch keeps its existing
+entity ID so automations can detect unavailability. The current integration
+has no native session implementation. The setup form accepts only the public
+API credentials for the existing gate controls. Never paste a key invitation
+into either field.
 
-### 2.9.0
+Earlier builds used a timed relay hold. Disabling it could close the gate and
+restart the controller. This branch removes those commands and ignores the
+legacy duration option. Upgrading does not cancel a hold already in progress.
+Check existing automations before switching versions.
 
-The cover shows opening and closing for a travel time set under Configure (default 25 seconds). Party mode is a separate switch that holds the gate open, up to 24 hours, until it is turned off.
+The native client contract in `custom_components/remootio/native.py` requires
+a device-bound client that can read the actual mode and set it explicitly.
+A request reads current state, skips redundant writes and confirms changes by
+reading the mode again. A missing client or failed confirmation leaves the
+switch unavailable. There is no relay fallback. The cover still uses the
+existing travel time setting.
+
+Before enabling a transport, verify fresh state after startup and reconnect,
+an external change while the gate stays open, and restoration of normal
+auto-close without a close command. The automated tests use a simulated client.
 
 ### 2.8.0
 

@@ -9,19 +9,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.util import dt as dt_util
 
 from .api import RemootioAPI, RemootioEventListener
+from .native import NativePartyClient, NativePartyMode
 from .const import (
-    CONF_PARTY_DURATION,
     CONF_TRAVEL_TIME,
-    DEFAULT_PARTY_DURATION,
     DEFAULT_TRAVEL_TIME,
     DOMAIN,
     MANUFACTURER,
-    MAX_PARTY_DURATION,
     MAX_TRAVEL_TIME,
-    MIN_PARTY_DURATION,
     MIN_TRAVEL_TIME,
     MODEL,
     SIGNAL_REMOOTIO_STATE_CHANGED,
@@ -84,6 +80,8 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         api: RemootioAPI,
         name: str,
         options: dict | None = None,
+        *,
+        native_client: NativePartyClient | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -105,9 +103,8 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         # "opening" / "closing" / None. The device never sends those words.
         self._motion: str | None = None
         self._motion_handle: asyncio.TimerHandle | None = None
+        self.party_mode = NativePartyMode(native_client)
         self._hold_active = False
-        self._hold_until = None
-        self._hold_handle: asyncio.TimerHandle | None = None
         self.apply_options(options)
 
     def apply_options(self, options: dict | None) -> None:
@@ -119,22 +116,11 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
             MIN_TRAVEL_TIME,
             MAX_TRAVEL_TIME,
         )
-        self._party_duration_minutes = bounded_int(
-            options.get(CONF_PARTY_DURATION),
-            DEFAULT_PARTY_DURATION,
-            MIN_PARTY_DURATION,
-            MAX_PARTY_DURATION,
-        )
 
     @property
     def travel_time_seconds(self) -> int:
         """Seconds opening or closing stays on the cover."""
         return self._travel_time
-
-    @property
-    def party_duration_minutes(self) -> int:
-        """Minutes a new party-mode hold asks the device to keep the output on."""
-        return self._party_duration_minutes
 
     @property
     def motion(self) -> str | None:
@@ -143,15 +129,8 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
 
     @property
     def hold_active(self) -> bool:
-        """True while party mode is holding the gate open."""
+        """Whether the primary relay is held independently of native mode."""
         return self._hold_active
-
-    @property
-    def hold_until(self) -> str | None:
-        """ISO end time when we started the hold, or None if the end is unknown."""
-        if self._hold_until is None:
-            return None
-        return self._hold_until.isoformat()
 
     @property
     def host(self) -> str:
@@ -399,35 +378,14 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         except Exception:
             _LOGGER.debug("QUERY after travel time failed", exc_info=True)
 
-    def _arm_hold(self, minutes: int) -> None:
-        """Mark party mode on until this many minutes from now."""
-        self._cancel_handle("_hold_handle")
-        self._hold_active = True
-        self._hold_until = dt_util.utcnow() + timedelta(minutes=minutes)
-        self._hold_handle = asyncio.get_running_loop().call_later(
-            minutes * 60, self._hold_timed_out
-        )
-        self.async_update_listeners()
-
     def _set_hold_unknown(self) -> None:
         """The output is held, but we did not start it and do not know when it ends."""
-        self._cancel_handle("_hold_handle")
         self._hold_active = True
-        self._hold_until = None
         self.async_update_listeners()
 
     def _clear_hold(self) -> None:
-        """Turn the party-mode flag off. Does not send a command."""
-        self._cancel_handle("_hold_handle")
+        """Clear the local relay guard without a device command."""
         self._hold_active = False
-        self._hold_until = None
-        self.async_update_listeners()
-
-    def _hold_timed_out(self) -> None:
-        """Our hold window ended. The device releases the output on its own."""
-        self._hold_active = False
-        self._hold_until = None
-        self._hold_handle = None
         self.async_update_listeners()
 
     def _cancel_handle(self, attr: str) -> None:
@@ -439,8 +397,6 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
     async def _handle_hold_changed(self, active: bool) -> None:
         """Phone or device hold event. Does not move the gate position."""
         if active:
-            # Keep an end time we already armed. A later Output1Activated
-            # only means the output is still on.
             if not self._hold_active:
                 self._set_hold_unknown()
             return
@@ -460,7 +416,6 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         self,
         command_type: str,
         relay_number: int,
-        duration: int | None = None,
     ) -> dict | None:
         """Send *command_type* with exclusive WebSocket access.
 
@@ -478,14 +433,7 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         async with self._command_lock:
             await self.async_stop_event_listener()
             try:
-                if duration is None:
-                    result = await self.api.async_send_command(
-                        command_type, relay_number
-                    )
-                else:
-                    result = await self.api.async_send_command(
-                        command_type, relay_number, duration=duration
-                    )
+                result = await self.api.async_send_command(command_type, relay_number)
             finally:
                 await self.async_start_event_listener()
 
@@ -515,7 +463,7 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         entity's open/close must NOT use this — see async_open/async_close.
         """
         if self._hold_active:
-            _LOGGER.info("Ignoring trigger while party mode is holding the gate")
+            _LOGGER.info("Ignoring trigger while the relay is held")
             return
         result = await self._async_send_exclusive("TRIGGER", relay_number)
         if _error_code(result) == "ERR_RELAY_BUSY":
@@ -537,7 +485,7 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
                 "directional action for the secondary relay"
             )
         if self._hold_active:
-            _LOGGER.info("Ignoring open while party mode is holding the gate")
+            _LOGGER.info("Ignoring open while the relay is held")
             return
         self._begin_motion("opening")
         try:
@@ -552,8 +500,7 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
         """Send CLOSE command. See async_open for why this isn't TRIGGER.
 
         Only relay 1 (the primary output) supports CLOSE — see async_open.
-        Refuses while party mode is holding the output. Turning party mode
-        off is the path that sends CLOSE during a hold.
+        Refuse while the primary output is held.
         """
         if relay_number != 1:
             raise ValueError(
@@ -561,7 +508,7 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
                 "directional action for the secondary relay"
             )
         if self._hold_active:
-            _LOGGER.info("Ignoring close while party mode is holding the gate")
+            _LOGGER.info("Ignoring close while the relay is held")
             return
         self._begin_motion("closing")
         try:
@@ -571,133 +518,6 @@ class RemootioCoordinator(DataUpdateCoordinator[dict[int, str | None]]):
             self.async_update_listeners()
             raise
         self._finish_move(result)
-
-    async def async_enable_party_mode(self) -> None:
-        """Hold the output so the opener's auto-close timer stops.
-
-        OPEN with a duration only energizes the output when the gate is
-        closed. Turning party mode on while the gate is already open used
-        to do nothing, and the auto-close countdown kept running. TRIGGER
-        with a duration holds the output instead of pulsing it, which is
-        the latch that overrides auto-close. ERR_RELAY_BUSY means a hold
-        is already running, often from the phone, with an unknown end.
-        """
-        was_closed = self._previous_states.get(1) == "closed"
-        if was_closed:
-            self._begin_motion("opening")
-        # Hold from a closed gate with OPEN so the gate actually starts
-        # moving. If that does not energize the output, or the gate is
-        # already open, latch with TRIGGER.
-        command = "OPEN" if was_closed else "TRIGGER"
-        try:
-            result = await self._hold_output(command)
-        except Exception:
-            if was_closed:
-                self._clear_motion()
-                self.async_update_listeners()
-            raise
-        if result == "held" or result == "busy":
-            return
-        response = _response_dict(result) if isinstance(result, dict) else {}
-        if (
-            command == "OPEN"
-            and response.get("success") is True
-            and response.get("relayTriggered") is False
-        ):
-            try:
-                result = await self._hold_output("TRIGGER")
-            except Exception:
-                self._clear_motion()
-                self.async_update_listeners()
-                raise
-            if result == "held" or result == "busy":
-                return
-            response = _response_dict(result) if isinstance(result, dict) else {}
-        if response.get("success") is True and response.get("relayTriggered") is False:
-            _LOGGER.info(
-                "Party mode did not hold the output; the auto-close timer was left running"
-            )
-        if was_closed and response.get("success") is False:
-            self._clear_motion()
-        self.async_update_listeners()
-
-    async def _hold_output(self, command: str) -> dict | None | str:
-        """Send command with the party-mode duration. Return held, busy, or the raw result."""
-        result = await self._async_send_exclusive(
-            command, 1, duration=self._party_duration_minutes
-        )
-        if _error_code(result) == "ERR_RELAY_BUSY":
-            self._set_hold_unknown()
-            return "busy"
-        response = _response_dict(result)
-        if response.get("success") is True and response.get("relayTriggered") is True:
-            self._arm_hold(self._party_duration_minutes)
-            return "held"
-        return result
-
-    # How long to wait for the device to accept connections after RESTART.
-    # The reboot drops the held relay; the listener then has to authenticate
-    # again before CLOSE can run.
-    _RESTART_WAIT_SECONDS = 45
-    _RESTART_POLL_SECONDS = 1
-
-    async def async_disable_party_mode(self) -> None:
-        """End party mode by closing the gate.
-
-        A CLOSE the device accepts ends the hold, so the switch turns off
-        while the gate is still moving. While the output is held, CLOSE
-        comes back ERR_RELAY_BUSY and does not release it. RESTART is the
-        action that is not a relay trigger, so it still runs, the device
-        reboots, and the relay drops. CLOSE is sent again once the device
-        is back. A missing response or a second busy answer leaves the
-        hold on. This does not go through async_close, which refuses
-        commands during a hold.
-        """
-        self._begin_motion("closing")
-        try:
-            result = await self._close_releasing_hold()
-        except Exception:
-            self._clear_motion()
-            self.async_update_listeners()
-            raise
-        response = _response_dict(result)
-        if _error_code(result) == "ERR_RELAY_BUSY" or response.get("success") is not True:
-            self._clear_motion()
-            self.async_update_listeners()
-            return
-        self._clear_hold()
-
-    async def _close_releasing_hold(self) -> dict | None:
-        """CLOSE, or restart the device first when the output is held."""
-        result = await self._async_send_exclusive("CLOSE", 1)
-        if _error_code(result) != "ERR_RELAY_BUSY":
-            return result
-        _LOGGER.info(
-            "Party mode hold rejected CLOSE; restarting the device so the output drops"
-        )
-        restart = await self._async_send_exclusive("RESTART", 1)
-        if _response_dict(restart).get("success") is False:
-            return result
-        if not await self._wait_for_listener():
-            _LOGGER.warning(
-                "Remootio did not come back after restart; the hold is still on"
-            )
-            return result
-        return await self._async_send_exclusive("CLOSE", 1)
-
-    async def _wait_for_listener(self) -> bool:
-        """Return True once the event listener has authenticated again."""
-        listener = self._listener
-        if listener is None:
-            return False
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._RESTART_WAIT_SECONDS
-        while True:
-            if getattr(listener, "connected", False):
-                return True
-            if loop.time() >= deadline:
-                return False
-            await asyncio.sleep(self._RESTART_POLL_SECONDS)
 
 
 def _response_dict(result: dict | None) -> dict:
