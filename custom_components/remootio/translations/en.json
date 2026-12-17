@@ -39,7 +39,9 @@
       "invalid_auth": "Invalid API keys. Please verify your API Secret Key and API Auth Key.",
       "invalid_host": "Enter the device IP address or hostname only, without a port, path, or credentials.",
       "invalid_key": "API keys must be the 64-character hexadecimal strings from the device app.",
-      "unknown": "An unexpected error occurred."
+      "unknown": "An unexpected error occurred.",
+      "app_invitation": "Ghost Controls app invitation recognized. Native enrollment is unavailable. This form accepts only public API credentials.",
+      "invalid_invitation": "This appears to contain an incomplete or malformed Ghost Controls invitation. Remove it from this form."
     },
     "abort": {
       "already_configured": "This device is already configured.",

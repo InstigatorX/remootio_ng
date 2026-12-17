@@ -38,6 +38,7 @@ from .const import (
     MIN_TRAVEL_TIME,
     bounded_int,
 )
+from .invitation import AppInvitation, InvitationError, contains_invitation
 from .native_transport import TransportError, check_native_connection
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +61,18 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 def _normalize_config_input(user_input: dict[str, Any]) -> dict[str, str]:
     """Normalize host and API keys in place. Return field errors."""
     errors: dict[str, str] = {}
+    # A shared app invitation must never become an API key, hostname or entity name.
+    for field, value in user_input.items():
+        if contains_invitation(value):
+            user_input[field] = ""
+            try:
+                AppInvitation.parse(value)
+            except InvitationError:
+                errors[field] = "invalid_invitation"
+            else:
+                errors[field] = "app_invitation"
+    if errors:
+        return errors
     try:
         user_input[CONF_HOST] = normalize_device_host(user_input[CONF_HOST])
     except ValueError:

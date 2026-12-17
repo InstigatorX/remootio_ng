@@ -12,6 +12,15 @@ has no native session implementation. The setup form accepts only the public
 API credentials for the existing gate controls. Never paste a key invitation
 into either field.
 
+#### Digital key enrollment status
+
+The offline parser recognizes a single Ghost Controls app link or the original
+sharing message. It checks encoding only. It cannot determine the controller,
+permissions, validity, expiry or revocation status of the digital key.
+Setup and reconfiguration reject an invitation pasted into any public API
+field before contacting the controller or saving the entry. There is no
+credential store or live invitation redemption in this build.
+
 #### Optional local connection check
 
 In Home Assistant, open Settings > Devices & services > Remootio > Configure.
